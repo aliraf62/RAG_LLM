@@ -7,15 +7,16 @@ See docs/architecture/chat_cli_interface.md for detailed design and usage.
 
 from __future__ import annotations
 
-from typing import List
+from typing import TYPE_CHECKING, List, Optional
 
 from rich import print
 from rich.markdown import Markdown
 from rich.prompt import Prompt
 
-from core.generation.rag_processor import process_rag_query, format_rag_response
-from core.pipeline.retrievers.base import RetrievalResult
 from .commands import dispatch
+
+if TYPE_CHECKING:
+    from core.pipeline.retrievers.base import RetrievalResult
 
 
 class StreamingCallback:
@@ -67,7 +68,7 @@ class StreamingCallback:
         self.current_generation = full_response
 
 
-def run_chat_interface():
+def run_chat_interface(*, index_dir: str = "", top_k: Optional[int] = None):
     """Run interactive chat interface with slash command support.
 
     Launches a terminal-based chat loop, supporting both natural language
@@ -89,7 +90,7 @@ def run_chat_interface():
         if user_input.startswith('/') and user_input != '/help':
             result = dispatch(user_input)
             if result:
-                print(f"[bold green]Assistant[/bold green]\n{Markdown(result)}")
+                print("[bold green]Assistant[/bold green]", Markdown(result), sep="\n")
             continue
 
         if user_input == '/help':
@@ -101,20 +102,23 @@ def run_chat_interface():
             continue
 
         try:
+            from core.generation.rag_processor import process_rag_query, format_rag_response
+
             # Initialize streaming callback
             streaming_callback = StreamingCallback()
 
             # Process the RAG query with streaming callback
             result = process_rag_query(
                 question=user_input,
-                index_dir="",
+                index_dir=index_dir,
+                top_k=top_k,
                 history=history,
                 callback=streaming_callback
             )
 
             # Format and display the final response
             response = format_rag_response(result)
-            print(f"[bold green]Assistant[/bold green]\n{Markdown(response)}")
+            print("[bold green]Assistant[/bold green]", Markdown(response), sep="\n")
 
             # Update conversation history
             history.append({"role": "user", "content": user_input})

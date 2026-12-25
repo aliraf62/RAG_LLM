@@ -13,7 +13,6 @@ from core.utils.component_registry import (
 
 from core.utils.models import (
     RetrievedDocument,
-    RetrievedDocument,
     RAGRequest,
     RAGResponse
 )
@@ -36,8 +35,15 @@ from core.config.paths import (
 # --------------------------------------------------------------------------- #
 # Provider-agnostic LLM helpers                                               #
 # --------------------------------------------------------------------------- #
-from core.llm import get_llm_client
-from core.pipeline.embedders import get_embedder
+def __getattr__(name):
+    """Keep CLI startup independent of provider and indexing dependencies."""
+    if name == "get_llm_client":
+        from core.llm import get_llm_client
+        return get_llm_client
+    if name == "get_embedder":
+        from core.pipeline.embedders import get_embedder
+        return get_embedder
+    raise AttributeError(name)
 
 # --------------------------------------------------------------------------- #
 # Component registration system                                               #

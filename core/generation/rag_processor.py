@@ -160,7 +160,8 @@ def process_rag_query(
     start_time = time.time()
 
     # Classify the question to determine the domain
-    domain = classify_question(question)
+    domains = classify_question(question).get("domains")
+    domain = domains[0][0] if domains else "default"
 
     # Create a request object
     request = RAGRequest(
