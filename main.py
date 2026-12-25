@@ -9,6 +9,7 @@ from cli.auth_commands import app as auth_app
 from cli.chat_cli_interface import run_chat_interface
 from cli.commands import _ping, _query, app as cli_app
 from core.auth import restore_session_from_file
+from core.config.base_paths import PathValidationError
 from core.services.customer_service import customer_service
 
 
@@ -31,8 +32,13 @@ def chat_command(
     customer: Optional[str] = typer.Option(None, help="Customer configuration to load"),
 ):
     """Start a chat using an existing index."""
-    if customer and not customer_service.load_customer(customer):
-        raise typer.BadParameter("Unable to load the requested customer", param_hint="--customer")
+    if customer is not None:
+        try:
+            loaded = customer_service.load_customer(customer)
+        except PathValidationError:
+            loaded = False
+        if not loaded:
+            raise typer.BadParameter("Unable to load the requested customer", param_hint="--customer")
     run_chat_interface(index_dir=index_dir, top_k=top_k)
 
 

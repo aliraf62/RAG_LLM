@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
@@ -9,6 +11,8 @@ from unittest.mock import Mock, patch
 from typer.testing import CliRunner
 
 from cli.commands import dispatch
+from core.config.base_paths import PathValidationError, validate_safe_path
+from core.config.paths import get_customer_config_dir, get_customer_root
 from main import app
 
 
@@ -66,6 +70,51 @@ class EntryPointTests(unittest.TestCase):
             result = self.runner.invoke(app, ["chat", "--customer", "missing"])
             self.assertEqual(result.exit_code, 2, result.output)
             chat.assert_not_called()
+
+    def test_customer_directory_with_spaces_and_containment(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "Project Folder" / "customers"
+            root.mkdir(parents=True)
+            with patch("core.config.paths.CUSTOMERS_DIR", root):
+                self.assertEqual(get_customer_root("shop_1"), root / "shop_1")
+                self.assertEqual(get_customer_config_dir("shop_1"), root / "shop_1" / "config")
+                with patch("main.run_chat_interface") as chat:
+                    result = self.runner.invoke(app, ["chat", "--customer", "../other"])
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    chat.assert_not_called()
+            for path in (root / "bad name", root / ".." / "escape", root.parent / "other",
+                         root / "bad" / ".." / "valid", root / "con.txt"):
+                with self.subTest(path=path), self.assertRaises(PathValidationError):
+                    validate_safe_path(path, root)
+
+    def test_symlink_cannot_escape_customer_root(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "customers"
+            root.mkdir()
+            try:
+                (root / "link").symlink_to(root.parent, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"Symlinks unavailable: {exc}")
+            with self.assertRaises(PathValidationError):
+                validate_safe_path(root / "link" / "outside", root)
+
+    def test_retrieval_failure_returns_nonzero_without_exposing_internal_paths(self):
+        # Run the real response adapter with only the heavyweight imports stubbed.
+        dependencies = {name: Mock() for name in (
+            "core.rag.context_formatter", "core.rag.conversation", "core.rag.prompt_manager",
+            "core.rag.classify", "core.retrieval.retrieval", "core.pipeline.retrievers.base",
+        )}
+        with patch.dict("sys.modules", dependencies):
+            from core.generation import rag_processor as processor
+            response = processor.RAGResponse(answer="Index unavailable", documents=[],
+                                             error="missing /fixture/private/index.faiss")
+            with patch.object(processor, "classify_question", return_value={"domains": []}), \
+                    patch.object(processor, "process_rag_request", return_value=response):
+                for option in ([], ["--raw"]):
+                    result = self.runner.invoke(app, ["query", "Discover", *option])
+                    self.assertEqual(result.exit_code, 1, (result.exception, result.output))
+                    self.assertIn("Index unavailable", result.output)
+                    self.assertNotIn("/fixture/private", result.output)
 
     def test_direct_and_slash_queries_use_supported_options(self):
         with synthetic_processor() as ask:

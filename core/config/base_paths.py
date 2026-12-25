@@ -58,7 +58,7 @@ def validate_customer_id(customer_id: str) -> str:
     if not customer_id:
         raise PathValidationError("Customer ID cannot be empty")
 
-    if not SAFE_CUSTOMER_PATTERN.match(customer_id):
+    if not SAFE_CUSTOMER_PATTERN.fullmatch(customer_id):
         raise PathValidationError(
             f"Customer ID '{customer_id}' contains invalid characters. "
             "Must contain only letters, numbers, underscores and hyphens."
@@ -71,22 +71,15 @@ def validate_customer_id(customer_id: str) -> str:
 
 def sanitize_path_component(component: str) -> str:
     """Sanitize a path component to make it safe."""
-    # Skip path separator components
-    if component in ['/', os.sep]:
-        return component
-
-    # Skip drive letters on Windows (e.g., "C:")
-    if len(component) == 2 and component[1] == ':':
-        return component
-
-    # Remove any characters not matching safe pattern
-    sanitized = ''.join(c for c in component if SAFE_PATH_PATTERN.match(c))
+    if component in {".", ".."} or any(c in component for c in "/\\:"):
+        raise PathValidationError("Expected a single path component")
+    sanitized = re.sub(r"[^a-zA-Z0-9_.-]", "", component).replace("..", "")
 
     # Truncate to maximum length
     sanitized = sanitized[:MAX_PATH_LENGTH]
 
     # Ensure we still have a valid string
-    if not sanitized or not SAFE_PATH_PATTERN.match(sanitized):
+    if not SAFE_PATH_PATTERN.fullmatch(sanitized):
         raise PathValidationError(f"Path component '{component}' cannot be made safe")
 
     return sanitized
@@ -97,23 +90,23 @@ def validate_safe_path(
     allow_patterns: Optional[List[str]] = None
 ) -> Path:
     """Validate a path is safe and normalize it."""
+    candidate = Path(path)
+    if ".." in candidate.parts or candidate.anchor.startswith("\\\\"):
+        raise PathValidationError("Parent traversal and Windows device paths are not allowed")
     try:
-        normalized = Path(path).resolve()
-    except Exception as e:
-        raise PathValidationError(f"Invalid path '{path}': {e}")
-
-    # Skip validation for root path components
-    path_parts = list(normalized.parts)
-    if len(path_parts) > 0 and path_parts[0] == '/':
-        path_parts = path_parts[1:]
-
-    # On Windows, skip drive letter
-    if len(path_parts) > 0 and ':' in path_parts[0]:
-        path_parts = path_parts[1:]
+        normalized = candidate.resolve()
+        # Ancestors of a caller-supplied root may contain spaces. Validate only
+        # descendants, after resolving links and enforcing the original boundary.
+        if root is not None:
+            path_parts = normalized.relative_to(Path(root).absolute()).parts
+        else:
+            path_parts = normalized.parts[1:]
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PathValidationError("Invalid path or outside the allowed root") from exc
 
     # Check remaining components
     for part in path_parts:
-        if part in RESTRICTED_NAMES:
+        if part.split(".", 1)[0].upper() in RESTRICTED_NAMES:
             raise PathValidationError(f"Path contains restricted name: {part}")
 
         # Skip path separators
@@ -125,54 +118,28 @@ def validate_safe_path(
             if not any(re.match(pattern, part) for pattern in allow_patterns):
                 raise PathValidationError(f"Path component '{part}' doesn't match allowed patterns")
         # Otherwise use default safe pattern
-        elif not SAFE_PATH_PATTERN.match(part):
+        elif not SAFE_PATH_PATTERN.fullmatch(part):
             raise PathValidationError(f"Path component '{part}' contains invalid characters")
 
     # Verify path length
     if len(str(normalized)) > MAX_PATH_LENGTH:
         raise PathValidationError(f"Path exceeds maximum length of {MAX_PATH_LENGTH}")
 
-    # If root provided, ensure path is under it
-    if root:
-        try:
-            normalized.relative_to(root)
-        except ValueError:
-            raise PathValidationError(f"Path '{path}' is not under root '{root}'")
-
     return normalized
 
 def enforce_path_safety(path: Union[str, Path], root: Optional[Path] = None) -> Path:
     """Enforce path safety by sanitizing and validating."""
-    # Convert to Path and get parts
     path_obj = Path(path)
-
-    # Handle absolute paths
-    if path_obj.is_absolute():
-        # Keep root
-        parts = list(path_obj.parts)
-        if parts[0] == '/':
-            safe_parts = ['/']
-            parts = parts[1:]
-        else:
-            safe_parts = []
-
-        # Handle Windows drive letter
-        if len(parts) > 0 and ':' in parts[0]:
-            safe_parts.append(parts[0])
-            parts = parts[1:]
+    if root is not None:
+        base = Path(root).absolute()
+        try:
+            parts = path_obj.relative_to(base).parts if path_obj.anchor else path_obj.parts
+        except ValueError as exc:
+            raise PathValidationError("Path outside the allowed root") from exc
     else:
-        parts = list(path_obj.parts)
-        safe_parts = []
-
-    # Sanitize remaining parts
-    for part in parts:
-        if part in ['/', os.sep]:
-            safe_parts.append(part)
-        else:
-            safe_parts.append(sanitize_path_component(part))
-
-    # Join parts and validate
-    safe_path = Path(*safe_parts)
+        base = Path(path_obj.anchor)
+        parts = path_obj.parts[1:] if path_obj.anchor else path_obj.parts
+    safe_path = base.joinpath(*(sanitize_path_component(part) for part in parts))
     return validate_safe_path(safe_path, root)
 
 @lru_cache(maxsize=1)
