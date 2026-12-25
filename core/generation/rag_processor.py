@@ -160,7 +160,8 @@ def process_rag_query(
     start_time = time.time()
 
     # Classify the question to determine the domain
-    domain = classify_question(question)
+    domains = classify_question(question).get("domains")
+    domain = domains[0][0] if domains else "default"
 
     # Create a request object
     request = RAGRequest(
@@ -173,6 +174,10 @@ def process_rag_query(
 
     # Process the request with streaming updates
     response = process_rag_request(request, index_dir)
+    if response.error is not None:
+        # The public answer describes the failure without exposing a provider
+        # exception, a local index path, or the original query in CLI output.
+        raise RuntimeError(response.answer)
 
     # Calculate total processing time
     total_time = int((time.time() - start_time) * 1000)
@@ -285,7 +290,7 @@ def process_rag_request(request: RAGRequest, index_dir: str = "") -> RAGResponse
             callback.on_retrieval_complete(retrieval_results)
 
     except Exception as e:
-        logger.error(f"Retrieval error: {e}")
+        logger.error("Retrieval failed (%s)", type(e).__name__)
         if callback:
             callback.on_retrieval_complete([])
         return RAGResponse(
@@ -334,7 +339,7 @@ def process_rag_request(request: RAGRequest, index_dir: str = "") -> RAGResponse
             callback.on_generation_complete(answer)
 
     except Exception as e:
-        logger.error(f"Generation error: {e}")
+        logger.error("Generation failed (%s)", type(e).__name__)
         return RAGResponse(
             answer=get_message("answer.generation_error"),
             documents=documents,

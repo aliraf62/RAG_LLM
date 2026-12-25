@@ -14,7 +14,6 @@ from typing import List, Dict, Any, Optional
 
 from core.config.settings import settings
 from core.conversation.models import Conversation, Message
-from core.llm import get_llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +127,7 @@ def summarize_conversation(conversation: Conversation) -> str:
         return conversation.title or "Empty conversation"
 
     try:
-        # Get LLM client
+        from core.llm import get_llm_client
         llm = get_llm_client()
 
         # Create a prompt for summarization

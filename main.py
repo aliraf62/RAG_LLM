@@ -1,91 +1,54 @@
-"""Entry‑point for the Coupa AIQA Assistant."""
+"""CLI and interactive entry point for the document assistant."""
 from __future__ import annotations
 
+from typing import Optional
+
 import typer
-import logging
-from pathlib import Path
 
-from core.config.settings import settings
-from core.services.customer_service import customer_service
-from core.llm.providers.openai import
-from core.pipeline.indexing.indexer import build_index_from_documents
-from cli.chat_cli_interface import run_chat_interface
-from cli.commands import app as cli_app
 from cli.auth_commands import app as auth_app
-from core.auth import get_current_context, restore_session_from_file
-
-# Create main Typer app with sub-commands
-app = typer.Typer(help="Coupa AIQA Assistant with RAG capabilities.")
-
-# Add sub-commands
-app.add_typer(cli_app, name="cli", help="Original CLI commands")
-app.add_typer(auth_app, name="auth", help="Authentication commands")
-
-# Set up logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+from cli.chat_cli_interface import run_chat_interface
+from cli.commands import _ping, _query, app as cli_app
+from core.auth import restore_session_from_file
+from core.config.base_paths import PathValidationError
+from core.services.customer_service import customer_service
 
 
-def check_and_build_index() -> None:
-    """Check if vector index exists and build if needed."""
-    vector_store_path = Path(settings.get("VECTOR_STORE_PATH"))
-    index_path = vector_store_path / "index.faiss"
+app = typer.Typer(help="Document Q&A assistant with interactive chat.")
+app.add_typer(cli_app, name="cli")
+app.add_typer(auth_app, name="auth")
+app.command("query")(_query)
 
-    if not index_path.exists():
-        typer.echo("No document index found. Building index from parquet files...")
-        build_index_from_documents()
-        typer.echo(f"Index built successfully at {index_path}")
+
+@app.command("ping")
+def ping():
+    """Check the command line without contacting a provider."""
+    typer.echo(_ping(""))
 
 
 @app.command("chat")
 def chat_command(
-        index_dir: str = typer.Option(
-            "",
-            help="Custom vector store directory (defaults to config.VECTOR_STORE_PATH)"
-        ),
-        top_k: int = typer.Option(
-            None,
-            help="Number of documents to retrieve (defaults to config.TOP_K)"
-        ),
-        customer: str = typer.Option(
-            None,
-            help="Specify the customer to load data for"
-        )
+    index_dir: str = typer.Option("", help="Override the vector index directory"),
+    top_k: Optional[int] = typer.Option(None, min=1, help="Override the configured retrieval count"),
+    customer: Optional[str] = typer.Option(None, help="Customer configuration to load"),
 ):
-    """Launch interactive chat interface."""
-    # Initialize client and services
-    client = refresh_openai_client()
-
-    # Load customer data if specified
-    if customer:
-        typer.echo(f"Loading data for customer: {customer}")
-        customer_service.load_customer(customer)
-
-    # Check index exists
-    check_and_build_index()
-
-    # Create embedding function with batch handling
-    def embedding_function(text):
-        if isinstance(text, list):
-            return [get_embeddings(t, client) for t in text]
-        return get_embeddings(text, client)
-
-    # Run the interactive interface
-    run_chat_interface()
-
-
-@app.command("cli")
-def cli_command():
-    """Launch Typer CLI with slash commands."""
-    cli_app()
+    """Start a chat using an existing index."""
+    if customer is not None:
+        try:
+            loaded = customer_service.load_customer(customer)
+        except PathValidationError:
+            loaded = False
+        if not loaded:
+            raise typer.BadParameter("Unable to load the requested customer", param_hint="--customer")
+    run_chat_interface(index_dir=index_dir, top_k=top_k)
 
 
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context):
-    """Main entry point that runs chat by default."""
-    restore_session_from_file()
+    """Restore the previous session for interactive and data commands."""
+    if ctx.invoked_subcommand != "ping":
+        restore_session_from_file()
     if ctx.invoked_subcommand is None:
-        chat_command()
+        run_chat_interface()
 
 
 if __name__ == "__main__":

@@ -5,17 +5,24 @@ This package contains service classes that implement business logic and
 coordinate interactions between different system components.
 """
 
-from core.services.customer_service import customer_service
-from core.services.indexing_service import build_index, get_vector_store_path
-from core.services.export_service import export_guides
-from core.services.component_service import get_instance
-from core.services.asset_manager import copy_asset
+from importlib import import_module
 
-__all__ = [
-    'customer_service',
-    'build_index',
-    'get_vector_store_path',
-    'export_guides',
-    'get_instance',
-    'copy_asset',
-]
+from core.services.customer_service import customer_service
+
+# Authentication only needs customer settings, not the indexing and export stacks.
+_SERVICES = {
+    "build_index": "indexing_service",
+    "get_vector_store_path": "indexing_service",
+    "export_guides": "export_service",
+    "get_instance": "component_service",
+    "copy_asset": "asset_manager",
+}
+
+
+def __getattr__(name):
+    if name not in _SERVICES:
+        raise AttributeError(name)
+    return getattr(import_module(f".{_SERVICES[name]}", __name__), name)
+
+
+__all__ = ["customer_service", *_SERVICES]

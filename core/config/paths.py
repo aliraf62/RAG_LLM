@@ -16,6 +16,7 @@ from core.config.base_paths import (
     find_project_root,
     project_path,
     validate_safe_path,
+    enforce_path_safety,
     validate_customer_id,
     PathValidationError,
     sanitize_path_component

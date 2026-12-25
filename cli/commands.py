@@ -17,11 +17,8 @@ from typing import Callable, Dict, Any, Optional
 import typer
 
 from core.utils.i18n import get_message
-from core.generation.rag_processor import process_rag_request, RAGRequest, RAGResponse
 from core.config import settings
 from core.utils.component_registry import register_cli_component
-from core.llm import get_llm_client, get_embedder
-from core.rag.classify import classify_question
 
 # --------------------------------------------------------------------------- #
 # Minimal in‑memory dispatcher for slash‑commands (when running in a TUI/Chat)
@@ -367,6 +364,15 @@ def run_exporter(
         raise typer.Exit(1)
 
 
+def _query_text(question: str, k: int, raw: bool, index_dir: str = "") -> str:
+    """Use the same retrieval options for command-line and slash queries."""
+    from dataclasses import asdict
+    from core.generation.rag_processor import process_rag_query, format_rag_response
+
+    result = process_rag_query(question=question, index_dir=index_dir, top_k=k)
+    return json.dumps(result, default=asdict, indent=2) if raw else format_rag_response(result)
+
+
 # RAG query command
 @app.command("query", help=get_message("help.query"))
 def _query(
@@ -376,37 +382,7 @@ def _query(
 ):
     """Query the knowledge base with RAG."""
     try:
-        llm_client = get_llm_client()
-
-        def embed_fn(texts: list[str]) -> list[list[float]]:
-            return llm_client.get_embeddings(texts)
-
-        classification_result = classify_question(question)
-        primary_domain = "default"
-        if classification_result and classification_result.get("domains"):
-            primary_domain = classification_result["domains"][0][0]
-        else:
-            typer.echo(get_message("warning.classification_failed", query=question), err=True)
-
-        rag_request_obj = RAGRequest(
-            question=question,
-            primary_domain=primary_domain,
-            top_k=k
-        )
-
-        def query_embed_fn(query_text: str) -> list[float]:
-            return llm_client.get_embeddings([query_text])[0]
-
-        result: RAGResponse = process_rag_request(
-            request=rag_request_obj,
-            embed_fn=query_embed_fn
-        )
-
-        if raw:
-            typer.echo(json.dumps(result.to_dict(), indent=2))
-        else:
-            response = result.get_answer_with_citations()
-            typer.echo(response)
+        typer.echo(_query_text(question, k, raw))
     except Exception as e:
         typer.echo(get_message("command.failure", error=str(e)))
         raise typer.Exit(1)
@@ -558,32 +534,7 @@ def _slash_query(payload: str) -> str:
         return "Usage: /query [--raw] [--k NUM] [index_dir |] QUESTION"
 
     try:
-        llm_client = get_llm_client()
-
-        def query_embed_fn_slash(query_text_slash: str) -> list[float]:
-            return llm_client.get_embeddings([query_text_slash])[0]
-
-        classification_result_slash = classify_question(q_text)
-        primary_domain_slash = "default"
-        if classification_result_slash and classification_result_slash.get("domains"):
-            primary_domain_slash = classification_result_slash["domains"][0][0]
-
-        rag_request_obj_slash = RAGRequest(
-            question=q_text,
-            primary_domain=primary_domain_slash,
-            top_k=k
-        )
-
-        result_slash: RAGResponse = process_rag_request(
-            request=rag_request_obj_slash,
-            embed_fn=query_embed_fn_slash,
-            override_index=idx if idx != default_idx else ""
-        )
-
-        if raw:
-            return json.dumps(result_slash.to_dict(), indent=2)
-        else:
-            return result_slash.get_answer_with_citations()
+        return _query_text(q_text, k, raw, idx if idx != default_idx else "")
 
     except Exception as e:
         return f"Error: {str(e)}"

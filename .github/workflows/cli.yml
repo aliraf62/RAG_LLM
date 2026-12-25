@@ -1,0 +1,42 @@
+name: Python CLI checks
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python:
+          - python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+          - python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the CLI dependencies without application data
+        run: docker build --quiet --build-arg PYTHON_IMAGE="${{ matrix.python }}" -t cli-tests - < tests/cli/Dockerfile
+      - name: Compile Python sources and run offline CLI regressions
+        shell: bash
+        run: |
+          git archive HEAD -- '*.py' pyproject.toml |
+            docker run --rm -i --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --user 65534:65534 \
+              --tmpfs /tmp:rw,noexec,nodev,nosuid,size=256m --workdir /tmp cli-tests \
+              sh -ec '
+                tar -xf - --no-same-owner
+                python -m compileall -q .
+                python -m unittest discover -s tests/cli -v
+              '
